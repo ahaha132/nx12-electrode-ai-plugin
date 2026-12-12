@@ -1,0 +1,16 @@
+# 密钥和本机配置，永远不要上传
+config.json
+keys.local.json
+.env
+
+# 运行产生的文件
+update_tmp/
+version.json
+*.log
+
+# 编译产物
+dist/
+build/
+*.spec
+__pycache__/
+*.pyc

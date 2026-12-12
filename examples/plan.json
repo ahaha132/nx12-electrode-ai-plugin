@@ -1,0 +1,126 @@
+{
+  "face_count": 4,
+  "electrode_count": 2,
+  "total_rough": 2,
+  "total_fine": 2,
+  "params": {
+    "material": "石墨",
+    "spark_gap_rough": 0.225,
+    "spark_gap_fine": 0.075,
+    "rough_qty": 1,
+    "fine_qty": 1,
+    "base_height": 10.0,
+    "clearance_height": 5.0,
+    "blank_margin": 3.0,
+    "max_electrode_xy": 80.0,
+    "merge_distance": 35.0,
+    "min_face_area": 0.5,
+    "direction": "Z+",
+    "angled_threshold": 0.35,
+    "stock_step": 5.0,
+    "straight_wall": 3.0,
+    "datum_margin": 5.0,
+    "extension": 0.8,
+    "product_type": "标准"
+  },
+  "electrodes": [
+    {
+      "name": "E01",
+      "direction": "Z+",
+      "face_ids": [
+        "T0",
+        "T1"
+      ],
+      "face_count": 2,
+      "area": 1200.0,
+      "bbox": [
+        0.0,
+        0.0,
+        -20.0,
+        40.0,
+        30.0,
+        -20.0
+      ],
+      "center": [
+        20.0,
+        15.0,
+        -20.0
+      ],
+      "depth": 0.0,
+      "blank_size": [
+        50.0,
+        40.0,
+        10.0
+      ],
+      "base_size": [
+        50.0,
+        40.0,
+        10.0
+      ],
+      "spark_gap_rough": 0.225,
+      "spark_gap_fine": 0.075,
+      "material": "石墨",
+      "rough_qty": 1,
+      "fine_qty": 1,
+      "warnings": [],
+      "electrode_type": "整体电极",
+      "stock_size": [
+        50.0,
+        40.0,
+        20.0
+      ],
+      "straight_wall": 3.0,
+      "datum_margin": 5.0,
+      "extension": 0.8
+    },
+    {
+      "name": "E02",
+      "direction": "Z+",
+      "face_ids": [
+        "T2",
+        "T3"
+      ],
+      "face_count": 2,
+      "area": 625.0,
+      "bbox": [
+        120.0,
+        0.0,
+        -12.0,
+        145.0,
+        25.0,
+        -12.0
+      ],
+      "center": [
+        132.5,
+        12.5,
+        -12.0
+      ],
+      "depth": 0.0,
+      "blank_size": [
+        35.0,
+        35.0,
+        10.0
+      ],
+      "base_size": [
+        35.0,
+        35.0,
+        10.0
+      ],
+      "spark_gap_rough": 0.225,
+      "spark_gap_fine": 0.075,
+      "material": "石墨",
+      "rough_qty": 1,
+      "fine_qty": 1,
+      "warnings": [],
+      "electrode_type": "整体电极",
+      "stock_size": [
+        35.0,
+        35.0,
+        20.0
+      ],
+      "straight_wall": 3.0,
+      "datum_margin": 5.0,
+      "extension": 0.8
+    }
+  ]
+}

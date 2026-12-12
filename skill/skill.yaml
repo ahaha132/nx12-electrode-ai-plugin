@@ -1,0 +1,5 @@
+name: "ug_mold_electrode_splitting"
+title: "UG/NX 模具拆电极"
+description: "Plan and review UG/NX mold electrode splitting (拆电极/拆铜公), including grouping, spark gap, base and stock standards, and NX12 plugin work."
+category: "Work and knowledge"
+include_in_prompt: false

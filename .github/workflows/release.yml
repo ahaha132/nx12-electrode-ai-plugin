@@ -1,0 +1,41 @@
+name: 编译并发布 exe
+on:
+  push:
+    tags:
+      - "v*"
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: 安装依赖
+        run: pip install pyinstaller
+      - name: 跑测试
+        run: python tests/test_core.py
+      - name: 编译 exe
+        run: python -m PyInstaller --noconfirm --clean --onefile --windowed --name NXElectrodeAI --hidden-import updater --hidden-import ui_helpers --paths engine engine/gui.py
+      - name: 打包并生成 version.json
+        shell: pwsh
+        run: |
+          $version = "${{ github.ref_name }}".TrimStart("v")
+          $zip = "NXElectrodeAI-v$version-exe.zip"
+          New-Item -ItemType Directory -Force pkg/NXElectrodeAI | Out-Null
+          Copy-Item dist/NXElectrodeAI.exe pkg/NXElectrodeAI/
+          Copy-Item config.example.json pkg/NXElectrodeAI/
+          Copy-Item README.md pkg/NXElectrodeAI/
+          Compress-Archive -Path pkg/NXElectrodeAI -DestinationPath $zip
+          $url = "https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}/$zip"
+          python publish_update.py $zip $version $url "v$version 更新"
+          "ZIP=$zip" >> $env:GITHUB_ENV
+      - name: 发布 Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            ${{ env.ZIP }}
+            version.json
+          generate_release_notes: true

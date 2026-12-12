@@ -1,0 +1,24 @@
+{
+  "requirement": "石墨,一粗一精,标准,基准台10,校表位5,直身位3,延伸0.8",
+  "params": {
+    "material": "石墨",
+    "spark_gap_rough": 0.225,
+    "spark_gap_fine": 0.075,
+    "rough_qty": 1,
+    "fine_qty": 1,
+    "base_height": 10,
+    "clearance_height": 5,
+    "max_electrode_xy": 80,
+    "merge_distance": 35,
+    "straight_wall": 3,
+    "datum_margin": 5,
+    "extension": 0.8
+  },
+  "experimental_extract_face": false,
+  "llm": {
+    "provider": "deepseek",
+    "model": "deepseek-v4-pro",
+    "base_url": "https://api.deepseek.com/v1",
+    "api_key": ""
+  }
+}
