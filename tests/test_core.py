@@ -1,4 +1,5 @@
 import os
+import tempfile
 import struct
 import sys
 
@@ -57,7 +58,7 @@ def test_chat_replan():
 def test_stl_roundtrip(tmp_path=None):
     # one upward triangle, binary STL
     tri = struct.pack("<12fH", 0, 0, 1, 0, 0, 0, 20, 0, 0, 0, 20, 0, 0)
-    path = "/tmp/ai_electrode_test.stl"
+    path = os.path.join(tempfile.gettempdir(), "ai_electrode_test.stl")
     with open(path, "wb") as f:
         f.write(b"\0" * 80 + struct.pack("<I", 1) + tri)
     faces = load_stl(path)
