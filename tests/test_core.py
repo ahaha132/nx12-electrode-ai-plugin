@@ -149,6 +149,8 @@ def test_license_survives_program_dir_replacement():
     appdata = tempfile.mkdtemp()
     os.environ["APPDATA"] = appdata
     orig_parse = license_core.parse_card
+    orig_cloud = license_core._cloud_call
+    license_core._cloud_call = lambda *a: {"ok": False, "code": "not_found"}
     license_core.parse_card = lambda card: {
         "product": "NX", "days": 365,
         "machine_hash": b"\x00" * 6, "serial": "TEST"}
@@ -182,6 +184,7 @@ def test_license_survives_program_dir_replacement():
         assert not license_core.check_license("NX", "NXElectrodeAI")[0]
     finally:
         license_core.parse_card = orig_parse
+        license_core._cloud_call = orig_cloud
         if old_appdata is None:
             os.environ.pop("APPDATA", None)
         else:
@@ -233,6 +236,72 @@ def test_v100_mirror_hint_and_thin_rib():
     assert p.electrode_focus == "精雕" and p.spark_gap_fine <= 0.03
     reply, _ = chat_reply("检查清单", [], es, Params())
     assert "漏拆检查三法" in reply
+
+
+
+def test_v101_cloud_license_mock():
+    """云端卡密 mock:激活存凭证/复查禁用拦截/断网宽限/旧卡兼容。"""
+    import datetime as dt
+    import json
+    import tempfile
+    from pathlib import Path
+    import license_core
+    old_appdata = os.environ.get("APPDATA")
+    os.environ["APPDATA"] = tempfile.mkdtemp()
+    orig_cloud, orig_parse = license_core._cloud_call, license_core.parse_card
+    calls = []
+    try:
+        # 云端激活成功
+        license_core._cloud_call = lambda path, card, prod, mc: (
+            calls.append((path, prod)) or
+            {"ok": True, "expiry": "2027-12-31", "msg": "ok"})
+        ok, msg = license_core.activate("NX-AAAA-BBBB-CCCC-DDDD", "NX", "NXElectrodeAI")
+        assert ok, msg
+        assert calls[0] == ("/license/activate", "NX")
+        data = json.loads((Path(os.environ["APPDATA"]) / "NXElectrodeAI"
+                           / "license.json").read_text(encoding="utf-8"))
+        assert data["mode"] == "cloud" and data["expiry"] == "2027-12-31"
+        # 24h 缓存:本地+联网检查都不再调云端
+        calls.clear()
+        assert license_core.check_license("NX", "NXElectrodeAI")[0]
+        assert not calls
+        # 过缓存后云端禁用 -> 拦截
+        data["last_cloud_ok"] = (dt.date.today() - dt.timedelta(days=2)).isoformat()
+        lic = Path(os.environ["APPDATA"]) / "NXElectrodeAI" / "license.json"
+        lic.write_text(json.dumps(data), encoding="utf-8")
+        license_core._cloud_call = lambda *a: {"ok": False, "code": "disabled",
+                                               "msg": "卡密已被禁用"}
+        ok, msg, _ = license_core.check_license("NX", "NXElectrodeAI")
+        assert not ok and "禁用" in msg
+        # 断网宽限:2 天前成功 -> 放行;10 天前 -> 拦截提示联网
+        def down(*a):
+            raise license_core._CloudDown("down")
+        license_core._cloud_call = down
+        ok, msg, _ = license_core.check_license("NX", "NXElectrodeAI")
+        assert ok and "宽限" in msg
+        data["last_cloud_ok"] = (dt.date.today() - dt.timedelta(days=10)).isoformat()
+        lic.write_text(json.dumps(data), encoding="utf-8")
+        ok, msg, _ = license_core.check_license("NX", "NXElectrodeAI")
+        assert not ok and "联网" in msg
+        # 启动本地校验不联网(allow_cloud=False)仍放行
+        assert license_core.check_license("NX", "NXElectrodeAI",
+                                          allow_cloud=False)[0]
+        # 旧离线长卡:云端查不到(not_found)继续离线激活兼容
+        license_core.parse_card = lambda card: {
+            "product": "NX", "days": 0, "machine_hash": b"\x00" * 6,
+            "serial": "OLD1"}
+        license_core._cloud_call = lambda *a: {"ok": False, "code": "not_found"}
+        ok, msg = license_core.activate("X" * 130, "NX", "NXElectrodeAI")
+        assert ok, msg
+        data = json.loads(lic.read_text(encoding="utf-8"))
+        assert data["mode"] == "offline"
+        assert license_core.check_license("NX", "NXElectrodeAI")[0]
+    finally:
+        license_core._cloud_call, license_core.parse_card = orig_cloud, orig_parse
+        if old_appdata is None:
+            os.environ.pop("APPDATA", None)
+        else:
+            os.environ["APPDATA"] = old_appdata
 
 
 if __name__ == "__main__":
