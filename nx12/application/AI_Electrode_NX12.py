@@ -1,4 +1,4 @@
-"""NX 12.0 journal: AI 自动拆电极 (v1.0.0)
+"""NX 12.0 journal: AI 自动拆电极 (v1.0.1)
 
 Run inside NX12:  File > Execute > NX Open...  (or Ctrl+U) and pick this file,
 or use the AI拆电极 menu installed by install_to_nx12.bat.
