@@ -1,4 +1,4 @@
-"""NX 12.0 journal: AI 自动拆电极 (v0.1)
+"""NX 12.0 journal: AI 自动拆电极 (v1.0.0)
 
 Run inside NX12:  File > Execute > NX Open...  (or Ctrl+U) and pick this file,
 or use the AI拆电极 menu installed by install_to_nx12.bat.
@@ -36,6 +36,7 @@ else:
 import NXOpen
 import NXOpen.UF
 from electrode_ai import FaceInfo, Params, parse_requirement, plan_electrodes, report_csv
+from license_core import check_license
 
 
 def load_config():
@@ -156,6 +157,16 @@ def try_extract_faces(work, faces, name):
 def main():
     session = NXOpen.Session.GetSession()
     ui = NXOpen.UI.GetUI()
+    # 卡密拦截：NX 内嵌入口也不能绕过授权直接用核心功能。
+    # 未激活/过期时报错退出；请先打开独立面板 NXElectrodeAI.exe 输入卡密激活，
+    # 授权存 %APPDATA%\NXElectrodeAI\license.json，激活后 NX 内即可运行。
+    _ok, _msg, _exp = check_license("NX", "NXElectrodeAI")
+    if not _ok:
+        ui.NXMessageBox.Show(
+            "AI拆电极", NXOpen.NXMessageBox.DialogType.Error,
+            "未授权，无法运行：%s\n请先打开 NX 拆电极 AI 插件面板"
+            "（NXElectrodeAI.exe）输入卡密激活，再回 NX 运行。" % _msg)
+        return
     uf = NXOpen.UF.UFSession.GetUFSession()
     work = session.Parts.Work
     if work is None:
