@@ -1,7 +1,42 @@
-# NX12.0 AI 自动拆电极插件 v0.2.2
+# NX12.0 AI 自动拆电极插件 v1.0.0
 
 先按网上 UG 拆电极/拆铜公教程整理成配套 skill(`skill/SKILL.md`),
 再把 skill 的规则做进插件。插件可选择大模型,也可以完全离线用本地规则。
+
+## v1.0.0(正式版)
+
+UG 拆电极课 233 小节全看完后校准:
+- 完整 skill 同步进插件 `skill/`(含全课实看笔记)。
+- 电极分类补全:胶位外/胶位/骨位/超薄骨位/清角/封胶尖角/碰穿/水口/
+  超声线/精雕/外观/无基准台/单边碰数/异形基准台/斜顶/线割/车床;
+  几何能判断的自动判断,判断不了的进「人工确认」清单不硬猜。
+- 编号按拆分顺序:胶位外→胶位→骨位→清角→其它。
+- 火花位按类型给参考(精雕约0.03只做精公、水口只一个精公、
+  薄骨/超声线降火花),标注以工厂标准为准。
+- 基准台底面不能动警告、镜像共用候选提示、检查清单
+  (漏拆三法、放电图逐张查 XYZ/C 角),导出附 检查清单.txt。
+- UI:主按钮固定底部操作栏,左侧参数可滚动,长任务后台线程+进度+取消,
+  大模型失败回退本地规则;窗口恢复位置钳制在屏幕内。
+- 卡密激活一次,更新不重复验证;Key 在设置里填,存本机数据目录。
+
+## v0.4.5
+
+- 新增卡密激活：首次打开面板会弹激活窗口，输入卡密激活后才能使用；
+  授权存 `%APPDATA%\NXElectrodeAI\license.json` 并绑定本机，过期需续费重新激活。
+  NX 内嵌运行（Ctrl+U / 菜单）同样校验授权，未激活会报错退出，
+  请先打开面板激活一次。后台查更新（`--check-update-bg`）不受卡密影响。
+
+## v0.4.4
+
+- 修复自动更新报错「Failed to load Python DLL _MEI...python312.dll」：
+  根源是旧版 PyInstaller onefile + bat copy 覆盖运行中的 exe。
+  改为 onedir + NSIS Setup 安装包：更新时下载 Setup 到临时目录，
+  校验大小和 SHA256 后等软件退出再静默安装到
+  `%LOCALAPPDATA%\Programs\NXElectrodeAI` 并自动重启，
+  已有 config.json（含 API Key）不会被覆盖。
+- 注意：v0.4.2 及更早的旧版没法靠自动更新升上来，
+  需要手动下载一次 `NXElectrodeAI-v1.0.0-Setup.exe` 安装，
+  之后就能正常自动更新。
 
 ## v0.2.2
 
@@ -35,10 +70,12 @@
 
 ## 大模型怎么选(用 API Key 的那种)
 默认就是 DeepSeek。点面板右上角「设置」:选模型 -> 点「去官网获取 Key」
-申请并复制 Key -> 粘贴到 API Key 框 -> 保存选择 -> 测试连接。
+申请并复制 Key -> 粘贴到 API Key 框(遮挡显示、右键粘贴) -> 保存 -> 测试连接。
 可选 DeepSeek、通义千问、Kimi、智谱 GLM、OpenAI、自定义接口,都要填 Key;
 本地规则和 Ollama 是无需 Key 的兜底选项。
-Key 也可以放环境变量 AI_ELECTRODE_API_KEY,不写进配置文件。
+Key 按服务商分别保存在本机 `%APPDATA%\NXElectrodeAI\keys.local.json`,
+填一次长期有效,覆盖更新/重装不用重填,切换服务商自动显示对应的 Key。
+API Key 只在「设置」里填一次,软件自动保存到本机数据目录,更新不丢、不用另外配置。
 大模型只把要求转成参数或解释拆分,参数过本地校验,不能直接执行 NX 操作。
 
 ## 边界(重要)
@@ -59,6 +96,6 @@ Key 也可以放环境变量 AI_ELECTRODE_API_KEY,不写进配置文件。
 
 ## 自动更新
 
-软件启动时自动检查新版本，也可以点主界面右上角「检查更新」。更新包托管在 GitHub：https://github.com/ahaha132/nx12-electrode-ai-plugin/releases ，有新版弹窗确认后自动下载、校验、替换 exe 并重启，配置和密钥不受影响。
+软件启动时自动检查新版本，也可以点主界面右上角「检查更新」。更新托管在 GitHub：https://github.com/ahaha132/nx12-electrode-ai-plugin/releases 。有新版弹窗确认后，自动下载 Setup 安装包到 `%TEMP%\NXElectrodeAI-update`，校验文件大小和 SHA256（不符自动重下一次），然后等软件退出、静默安装（`/S`，不需要管理员权限）到 `%LOCALAPPDATA%\Programs\NXElectrodeAI` 并自动重启；安装目录里的 config.json 不会被覆盖；API Key 和卡密激活状态存在 `%APPDATA%\NXElectrodeAI`，更新不受影响、不用重填/重新激活。只接受 Setup 安装包做自动更新，zip 只是手动下载备用；v0.4.2 及更早版本需手动下载 Setup 安装一次。
 
-发新版：打标签推送即可，GitHub 自动编译 exe 并发布 Release。例如 `git tag v0.4.1 && git push origin v0.4.1`。
+发新版：改 `engine/updater.py` 里的 `APP_VERSION` 后推送 main（或打 `v*` 标签），GitHub Actions 会跑测试、用 PyInstaller onedir 编译、用 NSIS 打 Setup 安装包和 zip、生成 version.json 并发布 Release；同版本 Release 已存在时自动跳过。
