@@ -21,7 +21,7 @@ import urllib.request
 from pathlib import Path
 from tkinter import messagebox
 
-APP_VERSION = "1.0.0"
+APP_VERSION = "1.0.1"
 EXE_NAME = "NXElectrodeAI.exe"
 UPDATE_URL = "https://github.com/ahaha132/nx12-electrode-ai-plugin/releases/latest/download/version.json"
 INSTALL_DIR = r"%LOCALAPPDATA%\Programs\NXElectrodeAI"
