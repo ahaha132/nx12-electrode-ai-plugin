@@ -1,4 +1,4 @@
-"""NX12 AI 自动拆电极 panel v1.0.0.
+"""NX12 AI 自动拆电极 panel v1.0.1.
 
 Layout: left = model/requirement + electrode parameters,
 right = electrode table + AI chat, bottom = status bar.
@@ -643,6 +643,23 @@ if __name__ == "__main__":
     import sys as _sys
     if "--check-update-bg" in _sys.argv:
         updater.background_check()  # 计划任务后台查新版，不开主界面、不查卡密
-    elif license_core.require_license("NX", "NXElectrodeAI"):
-        App().mainloop()
+    else:
+        _app = App()
+        _app.withdraw()  # 先建界面不显示，本地卡密校验通过再亮出来
+
+        def _cloud_result(ok, msg):
+            def _show():
+                if ok:
+                    _app.status.set(msg)  # 断网宽限等提示，不打扰操作
+                else:
+                    messagebox.showerror("卡密校验", msg, parent=_app)
+                    _app.destroy()
+            _app.after(0, _show)
+
+        if license_core.require_license("NX", "NXElectrodeAI",
+                                        on_cloud_result=_cloud_result):
+            _app.deiconify()
+            _app.mainloop()
+        else:
+            _app.destroy()
     # 未激活/过期且取消激活：直接退出，不进主界面

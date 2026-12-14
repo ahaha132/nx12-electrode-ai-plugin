@@ -1,9 +1,15 @@
 # -*- coding: utf-8 -*-
-"""离线签名卡密验证（Ed25519，纯 Python 验签，软件只带公钥）。
+"""卡密验证：云端卡（新）+ 离线签名卡（旧，兼容）。
 
-卡密格式: base32( payload + Ed25519签名 ), 分组显示。
-payload: 版本1 产品1 天数2(0=永久) 机器哈希6(全0=未绑定) 序列号6 发卡日3(天数偏移)
-激活后本地存 license.json: 卡密/激活日/到期日/绑定机器码/上次运行日(防改系统时间)。
+云端卡：服务器随机卡号（WX-XXXX-XXXX-XXXX-XXXX），激活/定期校验走
+云端卡密服务（license-server/，与微信中转同机 8788 端口），可禁用/解绑。
+校验结果本地缓存：24 小时内不重复联网；断网宽限 7 天（距上次云端
+校验成功），超期未联网才拦截，避免断网误伤。
+离线签名卡：Ed25519 验签（纯 Python，软件只带公钥），格式
+base32(payload+签名)。未导入云端的旧卡继续离线可用；已导入云端的
+旧卡以云端状态为准（禁用/到期/绑机），联网查不到/断网时按离线结果放行。
+激活后本地存 license.json: 卡密/模式/激活日/到期日/绑定机器码/
+上次运行日(防改系统时间)/上次云端校验成功日。
 """
 import base64
 import datetime as dt
@@ -13,7 +19,17 @@ import os
 import platform
 import socket
 import struct
+import urllib.error
+import urllib.request
 from pathlib import Path
+
+# 云端卡密服务地址（仁哥华为云，与微信中转同机）；环境变量可覆盖，
+# 设为 off 表示纯离线（测试/应急）。注：当前 HTTP，卡密明文传输，
+# 有域名后应上 HTTPS（见 license-server/README-license.md）。
+LICENSE_SERVER_URL = os.environ.get(
+    "LICENSE_SERVER_URL", "http://139.159.230.171:8788").rstrip("/")
+CLOUD_RECHECK_HOURS = 24      # 云端校验缓存：一天最多联网查一次
+CLOUD_OFFLINE_GRACE_DAYS = 7  # 断网宽限：距上次云端成功校验 7 天内放行
 
 # 公钥由发卡工具生成时写入；私钥只在发卡工具本地，绝不进软件包
 PUBLIC_KEY_HEX = "c3c580bf66fce3cab0aeca05ec718cdd2ec10e76c0021590b3c317bb2cf6b110"
@@ -161,6 +177,40 @@ def format_card(raw: bytes) -> str:
     return "-".join(text[i:i + 5] for i in range(0, len(text), 5))
 
 
+# ---------- 云端卡密 ----------
+class _CloudDown(Exception):
+    """云端连不上（断网/服务器不可达），与卡密本身无效区分。"""
+
+
+def _cloud_enabled() -> bool:
+    return LICENSE_SERVER_URL.lower() not in ("", "off", "none")
+
+
+def _is_cloud_card(card: str) -> bool:
+    """云端卡短（产品2+16位）；离线签名卡很长（约130位）。"""
+    return len("".join(card.split()).replace("-", "")) <= 32
+
+
+def _cloud_call(path: str, card: str, product: str, machine: str) -> dict:
+    """返回服务器 JSON；连不上抛 _CloudDown。服务器明确拒绝也返回 JSON
+    （ok=False, code, msg），由调用方决定拦截还是离线兼容。"""
+    req = urllib.request.Request(
+        LICENSE_SERVER_URL + path,
+        data=json.dumps({"card": "".join(card.split()).upper(),
+                         "product": product, "machine": machine}).encode(),
+        headers={"Content-Type": "application/json"}, method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=8) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        try:
+            return json.loads(e.read().decode("utf-8"))
+        except Exception:
+            raise _CloudDown(str(e.code))
+    except Exception as e:
+        raise _CloudDown(type(e).__name__)
+
+
 # ---------- 本地授权状态 ----------
 def _license_path(app_dir_name: str) -> Path:
     base = os.environ.get("APPDATA") or str(Path.home())
@@ -169,23 +219,72 @@ def _license_path(app_dir_name: str) -> Path:
     return d / "license.json"
 
 
-def check_license(product: str, app_dir_name: str):
-    """返回 (ok, 状态说明, 到期日或None)。"""
+def _save_license(app_dir_name, data):
+    _license_path(app_dir_name).write_text(
+        json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def _cloud_recheck(data, product, mc, today):
+    """到期联网复查。返回 (ok, 说明, expiry) 或 None 表示无需/无法判定按本地结果。
+    云端明确拒绝（禁用/到期/绑机/不存在的云端卡）拦截；断网走宽限期。"""
+    if not _cloud_enabled():
+        return None
+    last_ok = data.get("last_cloud_ok")
+    if last_ok:
+        try:
+            age = today - dt.date.fromisoformat(last_ok)
+            if age < dt.timedelta(hours=CLOUD_RECHECK_HOURS):
+                return None  # 一天内查过，不重复联网
+        except Exception:
+            age = None
+    else:
+        age = None
+    try:
+        r = _cloud_call("/license/verify", data["card"], product, mc)
+    except _CloudDown:
+        if data.get("mode") == "cloud":
+            if age is not None and age.days <= CLOUD_OFFLINE_GRACE_DAYS:
+                return True, (f"云端暂时连不上，离线宽限中"
+                              f"（{CLOUD_OFFLINE_GRACE_DAYS} 天内联网一次即可）"), data.get("expiry")
+            return False, ("云端卡密需要联网校验：已超过 "
+                           f"{CLOUD_OFFLINE_GRACE_DAYS} 天未成功联网，"
+                           "请连上网络后重试（卡密本身未失效）"), data.get("expiry")
+        return None  # 旧离线卡断网按离线结果放行
+    if r.get("ok"):
+        data["expiry"] = r.get("expiry")
+        data["last_cloud_ok"] = today.isoformat()
+        return True, r.get("msg") or "授权有效", data["expiry"]
+    if data.get("mode") != "cloud" and r.get("code") == "not_found":
+        return None  # 未导入云端的旧离线卡，继续离线兼容
+    return False, r.get("msg") or "云端校验未通过，请联系发卡方", data.get("expiry")
+
+
+def check_license(product: str, app_dir_name: str, allow_cloud: bool = True):
+    """返回 (ok, 状态说明, 到期日或None)。云端卡定期联网复查（带缓存/宽限）。
+    allow_cloud=False 只做本地校验（启动不卡 UI，云端复查走后台）。"""
     path = _license_path(app_dir_name)
     if not path.exists():
         return False, "尚未激活", None
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-        info = parse_card(data["card"])
+        card = data["card"]
     except Exception:
         return False, "授权文件损坏，请重新激活", None
-    if info["product"] != product:
+    if data.get("product") not in (None, product):
         return False, "授权卡与本产品不符，请重新激活", None
     mc = machine_code()
     if data.get("machine") != mc:
         return False, "授权已绑定其他电脑，请联系发卡方", None
-    if info["machine_hash"] != b"\x00" * 6 and info["machine_hash"] != _machine_hash(mc):
-        return False, "此卡已绑定其他电脑", None
+    if data.get("mode") != "cloud":
+        # 旧离线卡：本地验签
+        try:
+            info = parse_card(card)
+        except Exception:
+            return False, "授权文件损坏，请重新激活", None
+        if info["product"] != product:
+            return False, "授权卡与本产品不符，请重新激活", None
+        if info["machine_hash"] != b"\x00" * 6 and info["machine_hash"] != _machine_hash(mc):
+            return False, "此卡已绑定其他电脑", None
     today = dt.date.today()
     last = data.get("last_seen")
     if last:
@@ -197,41 +296,109 @@ def check_license(product: str, app_dir_name: str):
     expiry = data.get("expiry")
     if expiry and today > dt.date.fromisoformat(expiry):
         return False, f"授权已于 {expiry} 到期，请续费后重新激活", expiry
-    # 更新 last_seen
+    cloud = _cloud_recheck(data, product, mc, today) if allow_cloud else None
+    if cloud is not None:
+        ok, msg, expiry = cloud
+        if ok:
+            data["last_seen"] = today.isoformat()
+            try:
+                _save_license(app_dir_name, data)
+            except Exception:
+                pass
+        return ok, msg, expiry
     try:
         data["last_seen"] = today.isoformat()
-        path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        _save_license(app_dir_name, data)
     except Exception:
         pass
     return True, ("永久授权" if not expiry else f"授权有效期至 {expiry}"), expiry
 
 
 def activate(card: str, product: str, app_dir_name: str):
-    """激活：返回 (ok, 说明)。"""
+    """激活：返回 (ok, 说明)。短卡走云端，长卡先离线验签（旧卡兼容），
+    已导入云端的旧卡以云端状态为准。"""
+    mc = machine_code()
+    today = dt.date.today()
+    if _is_cloud_card(card):
+        if not _cloud_enabled():
+            return False, "云端卡密服务未配置，请联系发卡方"
+        try:
+            r = _cloud_call("/license/activate", card, product, mc)
+        except _CloudDown:
+            return False, ("连不上云端卡密服务器，无法激活。"
+                           "请检查网络后重试（激活需要联网一次）")
+        if not r.get("ok"):
+            return False, r.get("msg") or "激活失败，请联系发卡方"
+        expiry = r.get("expiry")
+        _save_license(app_dir_name, {
+            "card": "".join(card.split()).upper(), "product": product,
+            "machine": mc, "activated": today.isoformat(), "expiry": expiry,
+            "last_seen": today.isoformat(), "last_cloud_ok": today.isoformat(),
+            "mode": "cloud"})
+        return True, ("激活成功：永久授权" if not expiry
+                      else f"激活成功：有效期至 {expiry}")
+    # 旧离线签名卡
     try:
         info = parse_card(card)
     except ValueError as e:
         return False, str(e)
     if info["product"] != product:
         return False, f"这是{PRODUCT_NAMES.get(info['product'], info['product'])}的卡密，不能用于{PRODUCT_NAMES[product]}"
-    mc = machine_code()
     if info["machine_hash"] != b"\x00" * 6 and info["machine_hash"] != _machine_hash(mc):
         return False, "此卡已绑定其他电脑（机器码不符），请联系发卡方"
-    today = dt.date.today()
     expiry = None if info["days"] == 0 else (today + dt.timedelta(days=info["days"])).isoformat()
-    data = {"card": "".join(card.split()).upper(), "product": product,
-            "machine": mc, "activated": today.isoformat(),
-            "expiry": expiry, "last_seen": today.isoformat(),
-            "serial": info["serial"]}
-    _license_path(app_dir_name).write_text(
-        json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    last_cloud_ok = None
+    if _cloud_enabled():
+        # 已导入云端的旧卡：云端说了算（禁用/绑机/到期）；查不到/断网离线放行
+        try:
+            r = _cloud_call("/license/activate", card, product, mc)
+            if r.get("ok"):
+                expiry = r.get("expiry")
+                last_cloud_ok = today.isoformat()
+            elif r.get("code") != "not_found":
+                return False, r.get("msg") or "云端校验未通过，请联系发卡方"
+        except _CloudDown:
+            pass
+    _save_license(app_dir_name, {
+        "card": "".join(card.split()).upper(), "product": product,
+        "machine": mc, "activated": today.isoformat(), "expiry": expiry,
+        "last_seen": today.isoformat(), "last_cloud_ok": last_cloud_ok,
+        "mode": "offline", "serial": info["serial"]})
     return True, ("激活成功：永久授权" if not expiry else f"激活成功：有效期至 {expiry}")
 
 
-def require_license(product: str, app_dir_name: str) -> bool:
-    """GUI 入口调用：已授权返回 True；否则弹激活窗口，激活成功 True，取消 False。"""
-    ok, msg, _ = check_license(product, app_dir_name)
+def _background_cloud_check(product, app_dir_name, on_result):
+    """启动后台云端复查：本地已放行，联网结果回调 on_result(ok,msg)。
+    云端明确拒绝（禁用/到期/绑机/超宽限未联网）ok=False，GUI 应提示并退出；
+    断网宽限内 ok=True 带提示。无需复查（24h缓存/旧卡未导入）不回调。"""
+    import threading
+
+    def work():
+        try:
+            data = json.loads(_license_path(app_dir_name).read_text(encoding="utf-8"))
+        except Exception:
+            return
+        r = _cloud_recheck(data, product, machine_code(), dt.date.today())
+        if r is None:
+            return
+        ok, msg, _ = r
+        if ok:
+            data["last_seen"] = dt.date.today().isoformat()
+            try:
+                _save_license(app_dir_name, data)
+            except Exception:
+                pass
+        if on_result:
+            on_result(ok, msg)
+    threading.Thread(target=work, daemon=True).start()
+
+
+def require_license(product: str, app_dir_name: str, on_cloud_result=None) -> bool:
+    """GUI 入口调用：本地校验通过立即返回 True（云端复查后台跑，结果走
+    on_cloud_result 回调，不卡启动）；否则弹激活窗口，激活成功 True，取消 False。"""
+    ok, msg, _ = check_license(product, app_dir_name, allow_cloud=False)
     if ok:
+        _background_cloud_check(product, app_dir_name, on_cloud_result)
         return True
     import tkinter as tk
     from tkinter import ttk
@@ -256,17 +423,31 @@ def require_license(product: str, app_dir_name: str) -> bool:
     status = ttk.Label(frm, text="", foreground="#c0392b")
     status.pack(anchor="w")
 
-    def do_activate():
-        ok2, msg2 = activate(card_text.get("1.0", "end"), product, app_dir_name)
-        if ok2:
-            result["ok"] = True
-            root.destroy()
-        else:
-            status.config(text=msg2)
-
     btns = ttk.Frame(frm)
     btns.pack(fill="x", pady=(10, 0))
-    ttk.Button(btns, text="激活", command=do_activate).pack(side="right")
+    act_btn = ttk.Button(btns, text="激活")
+    act_btn.pack(side="right")
+
+    def do_activate():
+        # 云端激活要联网，放后台线程，界面显示进度不假死
+        import threading
+        card = card_text.get("1.0", "end")
+        act_btn.config(state="disabled", text="验证中…")
+        status.config(text="正在连接云端验证卡密…", foreground="#555555")
+
+        def work():
+            ok2, msg2 = activate(card, product, app_dir_name)
+
+            def done():
+                if ok2:
+                    result["ok"] = True
+                    root.destroy()
+                else:
+                    act_btn.config(state="normal", text="激活")
+                    status.config(text=msg2, foreground="#c0392b")
+            root.after(0, done)
+        threading.Thread(target=work, daemon=True).start()
+    act_btn.config(command=do_activate)
     ttk.Button(btns, text="退出", command=root.destroy).pack(side="right", padx=(0, 8))
     root.mainloop()
     return result["ok"]
