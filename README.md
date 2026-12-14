@@ -1,7 +1,14 @@
-# NX12.0 AI 自动拆电极插件 v1.0.0
+# NX12.0 AI 自动拆电极插件 v1.0.1
 
 先按网上 UG 拆电极/拆铜公教程整理成配套 skill(`skill/SKILL.md`),
 再把 skill 的规则做进插件。插件可选择大模型,也可以完全离线用本地规则。
+
+## v1.0.1
+
+- 卡密接云端:新卡为云端卡(NX-XXXX…),激活联网验证一次、绑机,
+  可远程禁用/解绑;启动本地放行、后台复查不卡界面,24 小时缓存,
+  断网宽限 7 天。旧离线签名卡继续兼容,已导入云端的以云端状态为准。
+  激活凭证存 `%APPDATA%\NXElectrodeAI\license.json`,更新不重复输卡。
 
 ## v1.0.0(正式版)
 
@@ -35,7 +42,7 @@ UG 拆电极课 233 小节全看完后校准:
   `%LOCALAPPDATA%\Programs\NXElectrodeAI` 并自动重启，
   已有 config.json（含 API Key）不会被覆盖。
 - 注意：v0.4.2 及更早的旧版没法靠自动更新升上来，
-  需要手动下载一次 `NXElectrodeAI-v1.0.0-Setup.exe` 安装，
+  需要手动下载一次 `NXElectrodeAI-v1.0.1-Setup.exe` 安装，
   之后就能正常自动更新。
 
 ## v0.2.2

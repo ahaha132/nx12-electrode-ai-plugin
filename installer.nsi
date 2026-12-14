@@ -1,10 +1,10 @@
 ﻿; NXElectrodeAI NSIS 安装脚本（onedir，用户级安装，不需要管理员权限）
-; 编译：makensis /DVERSION=1.0.0 installer.nsi
+; 编译：makensis /DVERSION=1.0.1 installer.nsi
 ; 前提：stage\NXElectrodeAI\ 已放好 onedir 产物（exe + _internal + 附带文件），
 ;       绝不把含 API Key 的 config.json 放进 stage。
 Unicode True
 !ifndef VERSION
-  !define VERSION "1.0.0"
+  !define VERSION "1.0.1"
 !endif
 
 Name "NXElectrodeAI"

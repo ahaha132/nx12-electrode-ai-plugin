@@ -17,7 +17,7 @@ echo 编译完成：dist\NXElectrodeAI\NXElectrodeAI.exe
 echo 整个 dist\NXElectrodeAI 文件夹要一起用，不能只拷 exe。
 echo API Key 在设置里填，存 %%APPDATA%%\NXElectrodeAI\keys.local.json，不进安装包。
 echo 要打 Setup 安装包：先把 dist\NXElectrodeAI 的内容拷到 stage\NXElectrodeAI，
-echo 再装 NSIS 后运行 makensis /DVERSION=1.0.0 installer.nsi
+echo 再装 NSIS 后运行 makensis /DVERSION=1.0.1 installer.nsi
 pause
 
 rem 注意: _internal 里必须有 zlib1.dll(tcl86t.dll 的依赖),缺了真 Windows 上打开就报 _tkinter DLL load failed;打包后检查 dist 里 _internal\zlib1.dll 是否存在。
