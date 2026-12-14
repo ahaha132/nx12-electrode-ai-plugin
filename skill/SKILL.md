@@ -92,4 +92,4 @@
 
 - NXOpen ExtractFaceBuilder 参考：https://docs.sw.siemens.com/documentation/external/PL20230425446868577/en-US/custom_api/nxopen_python_ref/a37218.html
 
-- 我要自学网 UG10.0 拆电极视频教程（233 小节，已实看 1-1 至 5-90（第五章完），其余按标题整理待分批续看）：https://m.51zxw.net/MobileWeb/CourseDetails?cid=1011
+- 我要自学网 UG10.0 拆电极视频教程（233 小节，已实看全课 1-1 至 7-56（233小节），其余按标题整理待分批续看）：https://m.51zxw.net/MobileWeb/CourseDetails?cid=1011
