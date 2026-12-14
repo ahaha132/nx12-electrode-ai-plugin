@@ -80,6 +80,15 @@ def restore_window(root, name):
         with open(path, encoding="utf-8") as f:
             geo = json.load(f).get(name)
         if geo:
+            # 恢复位置钳制在屏幕内, 尺寸不小于最小尺寸
+            import re
+            m = re.match(r"(\d+)x(\d+)([+-]\d+)([+-]\d+)", geo)
+            if m:
+                w, h, x, y = (int(m.group(i)) for i in range(1, 5))
+                sw, sh = root.winfo_screenwidth(), root.winfo_screenheight()
+                w, h = max(920, min(w, sw)), max(620, min(h, sh))
+                x = max(0, min(x, sw - w)); y = max(0, min(y, sh - h))
+                geo = f"{w}x{h}+{x}+{y}"
             root.geometry(geo)
     except Exception:
         pass

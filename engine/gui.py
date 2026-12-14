@@ -1,4 +1,4 @@
-"""NX12 AI 自动拆电极 panel v0.4.1.
+"""NX12 AI 自动拆电极 panel v1.0.0.
 
 Layout: left = model/requirement + electrode parameters,
 right = electrode table + AI chat, bottom = status bar.
@@ -7,14 +7,19 @@ not in a big tab.
 """
 import json
 import os
+import queue
+import threading
 import sys
 import tkinter as tk
 import webbrowser
 from tkinter import filedialog, messagebox, ttk
 
+import api_keys
+import license_core
 import ui_helpers
 import updater
-from electrode_ai import (Params, chat_reply, llm_chat, llm_params, llm_test,
+from electrode_ai import (Params, build_checklist, chat_reply, llm_chat,
+                          llm_params, llm_test,
                           load_stl, parse_requirement, plan_electrodes,
                           report_csv, summarize)
 from models import PROVIDERS, provider_by_id, resolve_llm_config
@@ -37,9 +42,13 @@ EDITABLE = {"gap_r": "spark_gap_rough", "gap_f": "spark_gap_fine"}
 class App(tk.Tk):
     def __init__(self):
         super().__init__()
-        self.title("NX12 AI 自动拆电极 v0.4.1")
-        self.geometry("1180x760")
-        self.minsize(980, 600)
+        self.title(f"NX12 AI 自动拆电极 v{updater.APP_VERSION}")
+        sw, sh = self.winfo_screenwidth(), self.winfo_screenheight()
+        self.geometry(f"{min(1280, max(920, sw - 80))}x{min(820, max(620, sh - 100))}")
+        self.minsize(920, 620)  # 铁律: 最小尺寸下主按钮仍在底部操作栏可见
+        self._jobs = queue.Queue()
+        self._cancel = threading.Event()
+        self._busy = False
         self.faces, self.electrodes = [], []
         self.config = {}
         cfg = os.path.join(HOME, "config.json")
@@ -50,9 +59,11 @@ class App(tk.Tk):
         self.model_file = tk.StringVar(value="未载入模型(NX 内运行则分析当前零件)")
         self.status = tk.StringVar(value="就绪")
         self._style()
+        self._build_statusbar()   # 先占底部: 状态栏
+        self._build_actionbar()   # 再占底部: 主操作栏(永远可见)
         self._build_topbar()
         self._build_main()
-        self._build_statusbar()
+        self.after(100, self._poll_jobs)
         self._refresh_table()
         self._say("AI", "载入 STL 预览,或直接写要求点「AI 拆分」。"
                         "大模型和 API Key 在右上角「设置」里。")
@@ -83,6 +94,77 @@ class App(tk.Tk):
                         foreground="white", background="#1f6fb2", padding=(14, 9))
         style.map("Accent.TButton", background=[("active", "#185a91")])
 
+    # ------------------------------------------------- 底部操作栏/后台任务
+    def _build_actionbar(self):
+        bar = ttk.Frame(self, padding=(10, 6))
+        bar.pack(fill="x", side="bottom")
+        self.btn_plan = ttk.Button(bar, text="AI 拆分", style="Accent.TButton",
+                                   command=self.replan)
+        self.btn_plan.pack(side="left")
+        ttk.Button(bar, text="按参数重新拆分",
+                   command=self.replan_from_fields).pack(side="left", padx=8)
+        ttk.Button(bar, text="检查清单", command=self.show_checklist).pack(side="left")
+        ttk.Button(bar, text="导出计划+报告", command=self.export).pack(side="left", padx=8)
+        self.btn_cancel = ttk.Button(bar, text="取消", command=self._cancel_job,
+                                     state="disabled")
+        self.btn_cancel.pack(side="right")
+        self.progress = ttk.Progressbar(bar, mode="indeterminate", length=180)
+        self.progress.pack(side="right", padx=10)
+
+    def _run_bg(self, label, work, done):
+        """长任务后台线程: 主界面只显示进度; 取消后丢弃结果。"""
+        if self._busy:
+            self.status.set("已有任务在跑,先等它完成或点取消")
+            return
+        self._busy = True
+        self._cancel.clear()
+        self.status.set(label + "…")
+        self.progress.start(12)
+        self.btn_cancel.configure(state="normal")
+
+        def runner():
+            try:
+                result = work()
+                self._jobs.put(("ok", label, result, done))
+            except Exception as e:  # 回退本地规则在 work 内处理,这里兜底
+                self._jobs.put(("err", label, e, done))
+        threading.Thread(target=runner, daemon=True).start()
+
+    def _cancel_job(self):
+        self._cancel.set()
+        self.status.set("已取消,结果将丢弃")
+
+    def _poll_jobs(self):
+        try:
+            while True:
+                kind, label, result, done = self._jobs.get_nowait()
+                self._busy = False
+                self.progress.stop()
+                self.btn_cancel.configure(state="disabled")
+                if self._cancel.is_set():
+                    self.status.set(f"{label}已取消")
+                elif kind == "err":
+                    self.status.set(f"{label}失败:{result}")
+                else:
+                    done(result)
+        except queue.Empty:
+            pass
+        self.after(100, self._poll_jobs)
+
+    def show_checklist(self):
+        win = tk.Toplevel(self)
+        win.title("拆电极检查清单(全课校准)")
+        win.geometry("720x560")
+        win.minsize(520, 400)
+        txt = tk.Text(win, wrap="word")
+        bar = ttk.Scrollbar(win, orient="vertical", command=txt.yview)
+        txt.configure(yscrollcommand=bar.set)
+        txt.pack(side="left", fill="both", expand=True)
+        bar.pack(side="right", fill="y")
+        txt.insert("1.0", "\n".join("- " + x for x in build_checklist(self.electrodes)))
+        txt.configure(state="disabled")
+        ttk.Button(win, text="关闭", command=win.destroy).pack(side="bottom", pady=6)
+
     # ------------------------------------------------------------------ top
     def _build_topbar(self):
         bar = ttk.Frame(self, padding=(10, 8))
@@ -98,9 +180,6 @@ class App(tk.Tk):
             ttk.Button(bar, text="检查更新",
                        command=lambda: updater.check_for_update(self)),
             "从 GitHub 检查新版本，有更新会弹窗").pack(side="right", padx=(0, 8))
-        ui_helpers.tooltip(
-            ttk.Button(bar, text="导出计划+报告", command=self.export),
-            "把电极清单导出成 CSV 和报告").pack(side="right", padx=8)
 
     def _refresh_llm_label(self):
         cfg = resolve_llm_config(self.config.get("llm", {}))
@@ -115,9 +194,21 @@ class App(tk.Tk):
     def _build_main(self):
         main = ttk.Frame(self, padding=(10, 0, 10, 8))
         main.pack(fill="both", expand=True)
-        left = ttk.Frame(main, width=300)
-        left.pack(side="left", fill="y", padx=(0, 10))
-        left.pack_propagate(False)
+        holder = ttk.Frame(main, width=316)
+        holder.pack(side="left", fill="y", padx=(0, 10))
+        holder.pack_propagate(False)
+        canvas = tk.Canvas(holder, width=300, highlightthickness=0)
+        vbar = ttk.Scrollbar(holder, orient="vertical", command=canvas.yview)
+        canvas.configure(yscrollcommand=vbar.set)
+        canvas.pack(side="left", fill="both", expand=True)
+        vbar.pack(side="right", fill="y")
+        left = ttk.Frame(canvas, width=296)
+        win_id = canvas.create_window((0, 0), window=left, anchor="nw")
+        left.bind("<Configure>", lambda _e: canvas.configure(
+            scrollregion=canvas.bbox("all")))
+        canvas.bind("<Configure>", lambda e: canvas.itemconfigure(win_id, width=e.width))
+        canvas.bind_all("<MouseWheel>", lambda e: canvas.yview_scroll(
+            int(-e.delta / 120), "units") if e.widget.winfo_toplevel() is self else None)
         right = ttk.Frame(main)
         right.pack(side="left", fill="both", expand=True)
         self._build_left(left)
@@ -137,8 +228,9 @@ class App(tk.Tk):
         self.req = tk.StringVar(value=self.config.get(
             "requirement", "石墨,一粗一精,标准,基准台10,校表位5,直身位3,延伸0.8"))
         ttk.Entry(sec, textvariable=self.req).pack(fill="x", pady=(2, 6))
-        ttk.Button(sec, text="AI 拆分", style="Accent.TButton",
-                   command=self.replan).pack(fill="x")
+        ttk.Label(sec, wraplength=270,
+                  text="写好要求后点底部「AI 拆分」。顺序:胶位外→胶位→骨位→清角。"
+                  ).pack(anchor="w")
 
         sec = self._section(left, "电极参数")
         self.fields = {}
@@ -167,8 +259,9 @@ class App(tk.Tk):
             else:
                 ttk.Entry(row, textvariable=var).pack(side="left", fill="x", expand=True)
             self.fields[key] = var
-        ttk.Button(sec, text="按参数重新拆分",
-                   command=self.replan_from_fields).pack(fill="x", pady=(8, 0))
+        ttk.Label(sec, wraplength=270,
+                  text="改完参数点底部「按参数重新拆分」。"
+                  ).pack(anchor="w", pady=(8, 0))
         ttk.Label(sec, wraplength=270,
                   text="双击表格火花位可改单个电极。"
                   ).pack(anchor="w", pady=(6, 0))
@@ -181,7 +274,7 @@ class App(tk.Tk):
                                  show="headings", height=12)
         for key, title, width in COLUMNS:
             self.tree.heading(key, text=title)
-            self.tree.column(key, width=width, anchor="center")
+            self.tree.column(key, width=width, minwidth=width, stretch=False, anchor="center")
         self.tree.column("note", anchor="w")
         ybar = ttk.Scrollbar(wrap, orient="vertical", command=self.tree.yview)
         xbar = ttk.Scrollbar(wrap, orient="horizontal", command=self.tree.xview)
@@ -194,8 +287,8 @@ class App(tk.Tk):
         self.tree.bind("<Double-1>", self._edit_cell)
 
         ttk.Label(right, text="AI 对话", style="Head.TLabel").pack(anchor="w")
-        self.chat_out = tk.Text(right, wrap="word", height=7, state="disabled")
-        self.chat_out.pack(fill="x", pady=(4, 6))
+        self.chat_out = tk.Text(right, wrap="word", height=5, state="disabled")
+        self.chat_out.pack(fill="both", expand=True, pady=(4, 6))
         row = ttk.Frame(right)
         row.pack(fill="x")
         self.chat_in = tk.StringVar()
@@ -209,9 +302,13 @@ class App(tk.Tk):
         path = filedialog.askopenfilename(filetypes=[("STL", "*.stl")])
         if not path:
             return
-        self.faces = load_stl(path)
-        self.model_file.set(os.path.basename(path) + f"({len(self.faces)} 个面)")
-        self.replan()
+        def work():
+            return load_stl(path)
+        def done(faces):
+            self.faces = faces
+            self.model_file.set(os.path.basename(path) + f"({len(faces)} 个面)")
+            self.replan()
+        self._run_bg("载入模型", work, done)
 
     def llm_cfg(self):
         return resolve_llm_config(self.config.get("llm", {}))
@@ -231,24 +328,37 @@ class App(tk.Tk):
         return p.clamped()
 
     def replan(self):
-        self.params = parse_requirement(self.req.get(), self.params)
-        cfg = self.llm_cfg()
-        if cfg["needs_key"] and not cfg["api_key"]:
-            self.status.set("未填 API Key,已用本地规则拆分(设置里可填 Key)")
-        elif cfg["provider"] != "local_rules":
-            try:
-                p = llm_params(self.req.get(), cfg, self.params)
-                if p:
-                    self.params = p
-                self.status.set(f"已用 {cfg['model']} 规划")
-            except Exception as e:
-                self.status.set(f"大模型调用失败,已用本地规则:{e}")
-        self._finish_plan()
+        base = parse_requirement(self.req.get(), self.params)
+        cfg, req_text, faces = self.llm_cfg(), self.req.get(), list(self.faces)
+        def work():
+            params, note = base, "已用本地规则拆分"
+            if cfg["needs_key"] and not cfg["api_key"]:
+                note = "未填 API Key,已用本地规则拆分(设置里可填 Key)"
+            elif cfg["provider"] != "local_rules":
+                try:
+                    p = llm_params(req_text, cfg, base)
+                    if p:
+                        params = p
+                    note = f"已用 {cfg['model']} 规划(参数经本地校验限幅)"
+                except Exception as e:
+                    note = f"大模型调用失败,已回退本地规则:{e}"
+            return params, plan_electrodes(faces, params), note
+        def done(result):
+            self.params, self.electrodes, note = result
+            self._sync_fields(); self._refresh_table()
+            self.status.set(note + (f";拆成 {len(self.electrodes)} 个电极"
+                                    if self.electrodes else ";载入 STL 或在 NX 里分析零件"))
+        self._run_bg("AI 拆分", work, done)
 
     def replan_from_fields(self):
-        self.params = self._params_from_fields()
-        self.status.set("已按参数区数值拆分")
-        self._finish_plan()
+        params, faces = self._params_from_fields(), list(self.faces)
+        def work():
+            return params, plan_electrodes(faces, params)
+        def done(result):
+            self.params, self.electrodes = result
+            self._sync_fields(); self._refresh_table()
+            self.status.set(f"已按参数拆分,共 {len(self.electrodes)} 个电极")
+        self._run_bg("按参数拆分", work, done)
 
     def _finish_plan(self):
         self.electrodes = plan_electrodes(self.faces, self.params)
@@ -315,10 +425,12 @@ class App(tk.Tk):
         with open(os.path.join(HOME, "AI_Electrode_Report.csv"), "w",
                   encoding="utf-8-sig") as f:
             f.write(report_csv(self.electrodes))
+        with open(os.path.join(HOME, "检查清单.txt"), "w", encoding="utf-8") as f:
+            f.write("\n".join("- " + x for x in build_checklist(self.electrodes)))
         self.config["requirement"] = self.req.get()
         self._save_config()
         self.status.set("已导出 plan.json 和 AI_Electrode_Report.csv")
-        messagebox.showinfo("导出", "plan.json、报告和 config.json 已更新。")
+        messagebox.showinfo("导出", "plan.json、报告、检查清单.txt 已更新。")
 
     # ------------------------------------------------------------------ chat
     def _say(self, who, text):
@@ -345,12 +457,14 @@ class App(tk.Tk):
             self._say("AI", reply)
             return
         if cfg["provider"] != "local_rules":
-            try:
-                summary = report_csv(self.electrodes) if self.electrodes else ""
-                self._say("AI", llm_chat(text, cfg, summary))
-                return
-            except Exception as e:
-                self._say("AI", f"(大模型调用失败:{e},改用本地规则)")
+            summary = report_csv(self.electrodes) if self.electrodes else ""
+            def work():
+                try:
+                    return llm_chat(text, cfg, summary)
+                except Exception as e:
+                    return f"(大模型调用失败:{e},改用本地规则)\nAI: {reply}"
+            self._run_bg("大模型思考", work, lambda r: self._say("AI", r))
+            return
         self._say("AI", reply)
 
     # -------------------------------------------------------------- settings
@@ -358,8 +472,13 @@ class App(tk.Tk):
         SettingsDialog(self)
 
     def _save_config(self):
+        # API Key 只存 %APPDATA%\\NXElectrodeAI\\keys.local.json，
+        # 绝不写进程序目录 config.json（防随包外发、更新也不丢）
+        cfg = json.loads(json.dumps(self.config))
+        if isinstance(cfg.get("llm"), dict):
+            cfg["llm"].pop("api_key", None)
         with open(os.path.join(HOME, "config.json"), "w", encoding="utf-8") as f:
-            json.dump(self.config, f, ensure_ascii=False, indent=2)
+            json.dump(cfg, f, ensure_ascii=False, indent=2)
 
 
 class SettingsDialog(tk.Toplevel):
@@ -369,13 +488,20 @@ class SettingsDialog(tk.Toplevel):
         super().__init__(app)
         self.app = app
         self.title("设置")
-        self.geometry("520x510")
-        self.resizable(False, False)
+        self.geometry("540x560")
+        self.minsize(480, 520)
+        self.resizable(True, True)
         self.transient(app)
         self.grab_set()
 
         saved = app.config.get("llm", {})
         preset = provider_by_id(saved.get("provider", "deepseek"))
+        # 各服务商 Key 分开记：从固定数据目录读；旧版 config 里的
+        # api_key 作为该服务商的初始值迁移进来
+        self.keys = api_keys.load_keys()
+        if saved.get("api_key") and not self.keys.get(preset["id"]):
+            self.keys[preset["id"]] = saved["api_key"]
+        self._current_id = preset["id"]
         frame = ttk.Frame(self, padding=16)
         frame.pack(fill="both", expand=True)
         ttk.Label(frame, text="大模型(API Key)", style="Head.TLabel").grid(
@@ -405,34 +531,42 @@ class SettingsDialog(tk.Toplevel):
             row=4, column=1, sticky="w", pady=5)
 
         ttk.Label(frame, text="API Key").grid(row=5, column=0, sticky="w", pady=5)
-        self.key_var = tk.StringVar(value=saved.get("api_key", ""))
-        ttk.Entry(frame, textvariable=self.key_var, width=40, show="*").grid(
-            row=5, column=1, sticky="w", pady=5)
+        self.key_var = tk.StringVar(value=self.keys.get(preset["id"], ""))
+        self.key_entry = ttk.Entry(frame, textvariable=self.key_var,
+                                   width=40, show="*")
+        self.key_entry.grid(row=5, column=1, sticky="w", pady=5)
+        if not preset["needs_key"]:
+            self.key_entry.configure(state="disabled")
+        self.key_hint = tk.StringVar(value=self._key_hint(preset))
+        ttk.Label(frame, textvariable=self.key_hint, wraplength=460).grid(
+            row=6, column=0, columnspan=2, sticky="w", pady=2)
 
         row = ttk.Frame(frame)
-        row.grid(row=6, column=1, sticky="w", pady=8)
+        row.grid(row=7, column=1, sticky="w", pady=8)
         ttk.Button(row, text="去官网获取 Key", command=self._open_key_page).pack(side="left")
         ttk.Button(row, text="测试连接", command=self._test).pack(side="left", padx=8)
 
-        ttk.Separator(frame).grid(row=7, column=0, columnspan=2, sticky="ew", pady=10)
+        ttk.Separator(frame).grid(row=8, column=0, columnspan=2, sticky="ew", pady=10)
         ttk.Label(frame, text="NX 选项", style="Head.TLabel").grid(
-            row=8, column=0, columnspan=2, sticky="w")
+            row=9, column=0, columnspan=2, sticky="w")
         self.extract_var = tk.BooleanVar(
             value=bool(app.config.get("experimental_extract_face", False)))
         ttk.Checkbutton(frame, text="实验性抽面(在 NX 内尝试抽取电极面)",
                         variable=self.extract_var).grid(
-            row=9, column=0, columnspan=2, sticky="w", pady=6)
+            row=10, column=0, columnspan=2, sticky="w", pady=6)
 
         ttk.Label(frame, wraplength=460, text=(
-            "Key 只保存在本机 config.json,也可以放环境变量 "
-            "AI_ELECTRODE_API_KEY。不要把填了 Key 的插件包发给别人。")
-        ).grid(row=10, column=0, columnspan=2, sticky="w", pady=6)
+            "把官网申请的 Key 粘贴到 API Key 框(右键可粘贴)点保存,填一次"
+            "长期有效,覆盖更新不用重填。各家 Key 分开存,切换服务商自动"
+            "显示对应的。")
+        ).grid(row=11, column=0, columnspan=2, sticky="w", pady=6)
 
         row = ttk.Frame(frame)
-        row.grid(row=11, column=1, sticky="e", pady=10)
+        row.grid(row=12, column=1, sticky="e", pady=10)
         ttk.Button(row, text="取消", command=self.destroy).pack(side="left", padx=8)
         ttk.Button(row, text="保存", style="Accent.TButton",
                    command=self._save).pack(side="left")
+        ui_helpers.install_context_menus(self)  # Key 框右键剪切/复制/粘贴/全选
 
     def _preset(self):
         for p in PROVIDERS:
@@ -440,8 +574,23 @@ class SettingsDialog(tk.Toplevel):
                 return p
         return PROVIDERS[0]
 
+    def _key_hint(self, preset):
+        if not preset["needs_key"]:
+            return "这个选项不需要 API Key。"
+        return ("API Key 在「设置」里填一次即可,软件自动保存到本机数据目录 "
+                "%APPDATA%\\NXElectrodeAI,更新不丢、不用重填。")
+
     def _provider_changed(self, _event=None):
+        # 先暂存当前服务商的 Key,再显示新服务商自己的 Key
+        old = provider_by_id(self._current_id)
+        if old["needs_key"]:
+            self.keys[old["id"]] = self.key_var.get().strip()
         preset = self._preset()
+        self._current_id = preset["id"]
+        self.key_var.set(self.keys.get(preset["id"], ""))
+        self.key_entry.configure(
+            state="normal" if preset["needs_key"] else "disabled")
+        self.key_hint.set(self._key_hint(preset))
         self.note.set(preset["note"])
         self.model_var.set(preset["model"])
         self.model_box.configure(values=preset.get("models", []))
@@ -456,11 +605,14 @@ class SettingsDialog(tk.Toplevel):
 
     def _collect(self):
         preset = self._preset()
+        if preset["needs_key"]:
+            self.keys[preset["id"]] = self.key_var.get().strip()
+        api_keys.save_keys(self.keys)  # Key 存固定数据目录,不进 config
+        self.keys = api_keys.load_keys()
         self.app.config["llm"] = {
             "provider": preset["id"],
             "model": self.model_var.get().strip(),
             "base_url": self.url_var.get().strip(),
-            "api_key": self.key_var.get().strip(),
         }
         self.app.config["experimental_extract_face"] = bool(self.extract_var.get())
 
@@ -488,4 +640,9 @@ class SettingsDialog(tk.Toplevel):
 
 
 if __name__ == "__main__":
-    App().mainloop()
+    import sys as _sys
+    if "--check-update-bg" in _sys.argv:
+        updater.background_check()  # 计划任务后台查新版，不开主界面、不查卡密
+    elif license_core.require_license("NX", "NXElectrodeAI"):
+        App().mainloop()
+    # 未激活/过期且取消激活：直接退出，不进主界面
