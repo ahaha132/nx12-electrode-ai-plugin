@@ -1,8 +1,13 @@
-name: 编译并发布 exe
+name: 编译并发布 Setup 安装包
 on:
   push:
     tags:
       - "v*"
+    branches:
+      - main
+    paths:
+      - "engine/updater.py"
+  workflow_dispatch:
 permissions:
   contents: write
 jobs:
@@ -13,29 +18,81 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: 安装依赖
-        run: pip install pyinstaller
-      - name: 跑测试
-        run: python tests/test_core.py
-      - name: 编译 exe
-        run: python -m PyInstaller --noconfirm --clean --onefile --windowed --name NXElectrodeAI --hidden-import updater --hidden-import ui_helpers --paths engine engine/gui.py
-      - name: 打包并生成 version.json
+      - name: 读取版本号（engine/updater.py 的 APP_VERSION）
         shell: pwsh
         run: |
-          $version = "${{ github.ref_name }}".TrimStart("v")
-          $zip = "NXElectrodeAI-v$version-exe.zip"
-          New-Item -ItemType Directory -Force pkg/NXElectrodeAI | Out-Null
-          Copy-Item dist/NXElectrodeAI.exe pkg/NXElectrodeAI/
-          Copy-Item config.example.json pkg/NXElectrodeAI/
-          Copy-Item README.md pkg/NXElectrodeAI/
-          Compress-Archive -Path pkg/NXElectrodeAI -DestinationPath $zip
-          $url = "https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}/$zip"
-          python publish_update.py $zip $version $url "v$version 更新"
+          $m = Select-String -Path engine/updater.py -Pattern 'APP_VERSION\s*=\s*"([^"]+)"'
+          if (-not $m) { throw "engine/updater.py 里没找到 APP_VERSION" }
+          $version = $m.Matches[0].Groups[1].Value
+          "VERSION=$version" >> $env:GITHUB_ENV
+          Write-Host "version=$version"
+      - name: Release 已存在则跳过
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "v$env:VERSION" --repo "${{ github.repository }}" *> $null
+          if ($LASTEXITCODE -eq 0) {
+            Write-Host "Release v$env:VERSION 已存在，跳过发布。"
+            "SKIP_RELEASE=true" >> $env:GITHUB_ENV
+          } else {
+            "SKIP_RELEASE=false" >> $env:GITHUB_ENV
+          }
+          exit 0
+      - name: 安装依赖
+        if: env.SKIP_RELEASE != 'true'
+        run: pip install pyinstaller
+      - name: 跑测试
+        if: env.SKIP_RELEASE != 'true'
+        run: python tests/test_core.py
+      - name: 编译 exe（onedir，不要 onefile）
+        if: env.SKIP_RELEASE != 'true'
+        run: python -m PyInstaller --noconfirm --clean --onedir --windowed --collect-all tkinter --name NXElectrodeAI --hidden-import updater --hidden-import ui_helpers --hidden-import license_core --hidden-import api_keys --paths engine engine/gui.py
+      - name: 组装 stage（绝不打包含 Key 的 config.json）
+        if: env.SKIP_RELEASE != 'true'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force stage/NXElectrodeAI | Out-Null
+          Copy-Item dist/NXElectrodeAI/* stage/NXElectrodeAI/ -Recurse -Force
+          Copy-Item config.example.json stage/NXElectrodeAI/
+          Copy-Item README.md stage/NXElectrodeAI/
+          Copy-Item skill stage/NXElectrodeAI/skill -Recurse -Force
+          Copy-Item nx12 stage/NXElectrodeAI/nx12 -Recurse -Force
+          Copy-Item install_to_nx12.bat stage/NXElectrodeAI/
+          if (Test-Path stage/NXElectrodeAI/config.json) {
+            Remove-Item stage/NXElectrodeAI/config.json -Force
+            throw "stage 里混进了 config.json（可能含 API Key），已删除并中止发布"
+          }
+      - name: 安装 NSIS 并编译 Setup
+        if: env.SKIP_RELEASE != 'true'
+        shell: pwsh
+        run: |
+          choco install nsis -y --no-progress
+          $makensis = "C:\Program Files (x86)\NSIS\makensis.exe"
+          if (-not (Test-Path $makensis)) { $makensis = "C:\Program Files\NSIS\makensis.exe" }
+          & $makensis "/DVERSION=$env:VERSION" installer.nsi
+          if ($LASTEXITCODE -ne 0) { throw "makensis 失败，退出码 $LASTEXITCODE" }
+          $setup = "NXElectrodeAI-v$env:VERSION-Setup.exe"
+          if (-not (Test-Path $setup)) { throw "没生成 $setup" }
+          "SETUP=$setup" >> $env:GITHUB_ENV
+      - name: 打 zip 并生成 version.json
+        if: env.SKIP_RELEASE != 'true'
+        shell: pwsh
+        run: |
+          $zip = "NXElectrodeAI-v$env:VERSION.zip"
+          Compress-Archive -Path stage/NXElectrodeAI -DestinationPath $zip -Force
+          $base = "https://github.com/${{ github.repository }}/releases/download/v$env:VERSION"
+          python publish_update.py $env:SETUP $env:VERSION "$base/$env:SETUP" "v$env:VERSION 更新" $zip "$base/$zip"
+          if ($LASTEXITCODE -ne 0) { throw "publish_update.py 失败" }
           "ZIP=$zip" >> $env:GITHUB_ENV
       - name: 发布 Release
+        if: env.SKIP_RELEASE != 'true'
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: v${{ env.VERSION }}
+          name: v${{ env.VERSION }}
           files: |
+            ${{ env.SETUP }}
             ${{ env.ZIP }}
             version.json
           generate_release_notes: true
